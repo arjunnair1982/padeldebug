@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PadelRef — Voice Agent Debug</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: #0a1f12;
+    color: #f0f7f2;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .container {
+    max-width: 600px;
+    width: 100%;
+    text-align: center;
+  }
+  h1 {
+    font-size: 28px;
+    margin-bottom: 8px;
+    color: #a3e635;
+  }
+  .subtitle {
+    color: #7a9e87;
+    margin-bottom: 32px;
+    font-size: 14px;
+  }
+  .agent-id {
+    font-family: monospace;
+    font-size: 11px;
+    color: #7a9e87;
+    word-break: break-all;
+    background: rgba(0,0,0,0.3);
+    padding: 8px 12px;
+    border-radius: 4px;
+    margin-bottom: 32px;
+    display: inline-block;
+  }
+  #callBtn {
+    background: #a3e635;
+    color: #0a1f12;
+    border: none;
+    padding: 20px 48px;
+    font-size: 20px;
+    font-weight: 700;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: transform 0.2s, background 0.2s;
+    margin-bottom: 32px;
+    min-width: 240px;
+  }
+  #callBtn:hover:not(:disabled) {
+    background: #b5f03f;
+    transform: translateY(-2px);
+  }
+  #callBtn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  #callBtn.active {
+    background: #ef4444;
+    color: white;
+    animation: pulse 1.5s infinite;
+  }
+  #callBtn.speaking {
+    background: #22c55e;
+    color: white;
+  }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+    50% { box-shadow: 0 0 0 20px rgba(239, 68, 68, 0); }
+  }
+  .status {
+    font-size: 14px;
+    color: #a3e635;
+    margin-bottom: 24px;
+    min-height: 20px;
+    font-weight: 600;
+  }
+  .log {
+    background: #000;
+    border: 1px solid #1a5c30;
+    border-radius: 6px;
+    padding: 16px;
+    text-align: left;
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    max-height: 60vh;
+    min-height: 300px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .log-line { padding: 2px 0; }
+  .log-info { color: #a3e635; }
+  .log-error { color: #ef4444; }
+  .log-warn { color: #fbbf24; }
+  .log-user { color: #60a5fa; }
+  .log-agent { color: #f0f7f2; }
+  .log-time {
+    color: #555;
+    margin-right: 6px;
+  }
+  .env-check {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 24px;
+    font-size: 12px;
+    font-family: monospace;
+    text-align: left;
+    background: rgba(0,0,0,0.2);
+    padding: 12px 16px;
+    border-radius: 6px;
+  }
+  .env-check div { display: flex; justify-content: space-between; }
+  .ok { color: #a3e635; }
+  .bad { color: #ef4444; }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <h1>🎾 PadelRef Voice Debug</h1>
+  <p class="subtitle">Minimal test page — click Call to connect to ElevenLabs</p>
+  <div class="agent-id">agent_7101kpbs6qkae7jbx1mpsnkf9gpk</div>
+
+  <div class="env-check" id="envCheck"></div>
+
+  <button id="callBtn">🎙️ Start Call</button>
+
+  <div class="status" id="status">Ready</div>
+
+  <div class="log" id="log"></div>
+</div>
+
+<script>
+/* ───────────────────────────────────────
+   PadelRef — Voice Agent DEBUG (verbose)
+   Every stage is logged with timing + internals.
+   ─────────────────────────────────────── */
+
+const AGENT_ID = 'agent_7101kpbs6qkae7jbx1mpsnkf9gpk';
+
+const callBtn   = document.getElementById('callBtn');
+const statusEl  = document.getElementById('status');
+const logEl     = document.getElementById('log');
+const envCheck  = document.getElementById('envCheck');
+
+let conversation = null;
+let sessionStartTime = null;
+let heartbeatTimer = null;
+let mediaStream = null;
+
+/* ═══════════════════════════════════════
+   LOGGING
+   ═══════════════════════════════════════ */
+
+function log(msg, type = 'info') {
+  const now = new Date();
+  const time = now.toLocaleTimeString('en-GB') + '.' + String(now.getMilliseconds()).padStart(3, '0');
+  const elapsed = sessionStartTime ? `+${(performance.now() - sessionStartTime).toFixed(0)}ms ` : '';
+
+  const line = document.createElement('div');
+  line.className = 'log-line log-' + type;
+  const body = typeof msg === 'object' ? JSON.stringify(msg, null, 2) : String(msg);
+  line.innerHTML = `<span class="log-time">${time}</span>${elapsed}${escapeHtml(body)}`;
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+  console.log(`[PadelRef][${type}][${elapsed}]`, msg);
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function logSection(title) {
+  const line = document.createElement('div');
+  line.className = 'log-line log-info';
+  line.style.cssText = 'border-top:1px solid #333; margin-top:8px; padding-top:8px; font-weight:bold;';
+  line.textContent = '── ' + title + ' ──';
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+  console.log('%c── ' + title + ' ──', 'font-weight:bold; color:#a3e635;');
+}
+
+function logObj(label, obj) {
+  log(`${label}: ${JSON.stringify(obj, null, 2)}`);
+}
+
+function setStatus(text) {
+  statusEl.textContent = text;
+}
+
+/* ═══════════════════════════════════════
+   GLOBAL ERROR HOOKS
+   Catch anything the SDK throws outside our try/catch
+   ═══════════════════════════════════════ */
+
+window.addEventListener('error', (e) => {
+  log('WINDOW ERROR: ' + e.message + ' at ' + e.filename + ':' + e.lineno, 'error');
+  if (e.error?.stack) console.error(e.error);
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+  log('UNHANDLED REJECTION: ' + (e.reason?.message || e.reason), 'error');
+  if (e.reason?.stack) console.error(e.reason);
+});
+
+/* ═══════════════════════════════════════
+   INTERCEPT WEBSOCKET + RTCPeerConnection
+   Log every connection the SDK opens
+   ═══════════════════════════════════════ */
+
+(function instrumentWebSocket() {
+  const OriginalWS = window.WebSocket;
+  window.WebSocket = function(url, protocols) {
+    log('🔌 WebSocket opening: ' + url, 'info');
+    const ws = protocols ? new OriginalWS(url, protocols) : new OriginalWS(url);
+
+    ws.addEventListener('open', () => log('🔌 WebSocket OPEN: ' + url, 'info'));
+    ws.addEventListener('close', (e) => log(`🔌 WebSocket CLOSE: code=${e.code} reason="${e.reason}" clean=${e.wasClean}`, 'warn'));
+    ws.addEventListener('error', () => log('🔌 WebSocket ERROR (connection failed or closed unexpectedly)', 'error'));
+
+    // Log first few messages; too many drowns the log
+    let msgCount = 0;
+    ws.addEventListener('message', (e) => {
+      msgCount++;
+      if (msgCount <= 3) {
+        const preview = typeof e.data === 'string'
+          ? e.data.substring(0, 200)
+          : `[binary ${e.data.byteLength ?? e.data.size ?? '?'}b]`;
+        log(`🔌 WS msg #${msgCount}: ${preview}`, 'info');
+      } else if (msgCount === 4) {
+        log('🔌 WS msgs ≥4: hidden (see console)', 'info');
+      }
+    });
+
+    return ws;
+  };
+  window.WebSocket.prototype = OriginalWS.prototype;
+  window.WebSocket.CONNECTING = OriginalWS.CONNECTING;
+  window.WebSocket.OPEN = OriginalWS.OPEN;
+  window.WebSocket.CLOSING = OriginalWS.CLOSING;
+  window.WebSocket.CLOSED = OriginalWS.CLOSED;
+})();
+
+(function instrumentRTC() {
+  if (!window.RTCPeerConnection) return;
+  const OriginalRTC = window.RTCPeerConnection;
+  window.RTCPeerConnection = function(config) {
+    log('📡 RTCPeerConnection created', 'info');
+    if (config?.iceServers) {
+      log('📡 ICE servers: ' + JSON.stringify(config.iceServers.map(s => s.urls)), 'info');
+    }
+    const pc = new OriginalRTC(config);
+
+    pc.addEventListener('connectionstatechange', () => {
+      log(`📡 PC connection state → ${pc.connectionState}`, pc.connectionState === 'failed' ? 'error' : 'info');
+    });
+    pc.addEventListener('iceconnectionstatechange', () => {
+      log(`📡 ICE state → ${pc.iceConnectionState}`, pc.iceConnectionState === 'failed' ? 'error' : 'info');
+    });
+    pc.addEventListener('icegatheringstatechange', () => {
+      log(`📡 ICE gathering → ${pc.iceGatheringState}`);
+    });
+    pc.addEventListener('signalingstatechange', () => {
+      log(`📡 Signaling state → ${pc.signalingState}`);
+    });
+    pc.addEventListener('icecandidateerror', (e) => {
+      log(`📡 ICE candidate error: url=${e.url} code=${e.errorCode} text="${e.errorText}"`, 'warn');
+    });
+    pc.addEventListener('track', (e) => {
+      log(`📡 Track received: kind=${e.track.kind} id=${e.track.id}`, 'info');
+    });
+
+    return pc;
+  };
+  window.RTCPeerConnection.prototype = OriginalRTC.prototype;
+})();
+
+/* ═══════════════════════════════════════
+   ENVIRONMENT CHECK
+   ═══════════════════════════════════════ */
+
+function checkEnv() {
+  const isSecure = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+
+  const checks = [
+    { label: 'Protocol', value: location.protocol, ok: isSecure },
+    { label: 'Host', value: location.host || '(file)', ok: !!location.host },
+    { label: 'User Agent', value: navigator.userAgent.substring(0, 60) + '…', ok: true },
+    { label: 'Online', value: navigator.onLine ? 'yes' : 'NO', ok: navigator.onLine },
+    { label: 'navigator.mediaDevices', value: !!navigator.mediaDevices ? 'yes' : 'MISSING', ok: !!navigator.mediaDevices },
+    { label: 'getUserMedia', value: !!navigator.mediaDevices?.getUserMedia ? 'yes' : 'MISSING', ok: !!navigator.mediaDevices?.getUserMedia },
+    { label: 'WebSocket', value: !!window.WebSocket ? 'yes' : 'MISSING', ok: !!window.WebSocket },
+    { label: 'RTCPeerConnection', value: !!window.RTCPeerConnection ? 'yes' : 'MISSING', ok: !!window.RTCPeerConnection },
+    { label: 'AudioContext', value: !!(window.AudioContext || window.webkitAudioContext) ? 'yes' : 'MISSING', ok: !!(window.AudioContext || window.webkitAudioContext) },
+  ];
+
+  envCheck.innerHTML = checks.map(c =>
+    `<div><span>${c.label}</span><span class="${c.ok ? 'ok' : 'bad'}">${c.value}</span></div>`
+  ).join('');
+
+  logSection('ENVIRONMENT');
+  checks.forEach(c => log(`${c.ok ? '✓' : '✗'} ${c.label}: ${c.value}`, c.ok ? 'info' : 'error'));
+
+  if (!isSecure) {
+    log('⚠️  Must be served over HTTPS or localhost. file:// will not work.', 'error');
+  }
+
+  // Check mic permissions API if available
+  if (navigator.permissions?.query) {
+    navigator.permissions.query({ name: 'microphone' })
+      .then(p => log(`🎙️ Microphone permission state: ${p.state}`, p.state === 'denied' ? 'error' : 'info'))
+      .catch(err => log('Permissions query not supported: ' + err.message, 'warn'));
+  }
+}
+
+checkEnv();
+
+/* ═══════════════════════════════════════
+   PREFLIGHT: verify agent exists
+   ═══════════════════════════════════════ */
+
+async function preflightAgent() {
+  logSection('AGENT PREFLIGHT');
+  log('Checking agent is reachable...');
+  try {
+    // ElevenLabs exposes a public endpoint to fetch widget config for a public agent.
+    // A 200 confirms the agent exists and is published. 404 = not published / wrong ID.
+    const url = `https://api.elevenlabs.io/v1/convai/agents/${AGENT_ID}/widget`;
+    const t0 = performance.now();
+    const res = await fetch(url);
+    const ms = (performance.now() - t0).toFixed(0);
+    log(`GET ${url} → ${res.status} (${ms}ms)`, res.ok ? 'info' : 'error');
+
+    if (res.ok) {
+      const data = await res.json();
+      const agent = data.agent_id || data.agentId || 'unknown';
+      log(`✓ Agent found. ID echoed back: ${agent}`, 'info');
+      if (data.language) log(`   Language: ${data.language}`);
+      if (data.name) log(`   Name: ${data.name}`);
+    } else if (res.status === 404) {
+      log('✗ Agent not found. Either the ID is wrong OR the agent is not Published in ElevenLabs dashboard.', 'error');
+    } else if (res.status === 401 || res.status === 403) {
+      log('✗ Agent requires authentication. It is not configured as a Public agent.', 'error');
+      log('  → In ElevenLabs dashboard: Agent → Security → enable "Public agent"', 'warn');
+    } else {
+      const body = await res.text();
+      log(`Response body: ${body.substring(0, 300)}`, 'warn');
+    }
+  } catch (err) {
+    log('✗ Preflight fetch failed: ' + err.message, 'error');
+    log('  → This is usually a CORS issue, not fatal. SDK may still work.', 'warn');
+  }
+}
+
+/* ═══════════════════════════════════════
+   SDK LOADER
+   ═══════════════════════════════════════ */
+
+async function loadSDK() {
+  logSection('SDK LOAD');
+  const cdns = [
+    'https://esm.sh/@elevenlabs/client@1.2.1',
+    'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.2.1/+esm',
+    'https://esm.sh/@elevenlabs/client',  // latest as ultimate fallback
+  ];
+
+  for (const url of cdns) {
+    try {
+      log(`→ Trying: ${url}`);
+      const t0 = performance.now();
+      const mod = await import(url);
+      const ms = (performance.now() - t0).toFixed(0);
+      log(`   Loaded in ${ms}ms`);
+      log(`   Module keys: [${Object.keys(mod).join(', ')}]`);
+
+      if (mod.Conversation) {
+        log(`   Conversation type: ${typeof mod.Conversation}`);
+        log(`   Conversation.startSession type: ${typeof mod.Conversation.startSession}`);
+      }
+
+      if (!mod.Conversation) {
+        throw new Error('Conversation export missing');
+      }
+      log(`✓ SDK loaded from ${url}`, 'info');
+      return mod.Conversation;
+    } catch (err) {
+      log(`✗ Failed: ${err.message}`, 'warn');
+    }
+  }
+  throw new Error('All CDNs failed');
+}
+
+/* ═══════════════════════════════════════
+   MICROPHONE
+   ═══════════════════════════════════════ */
+
+async function requestMic() {
+  logSection('MICROPHONE');
+  log('Requesting permission with constraints: {audio: true}…');
+  const t0 = performance.now();
+
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      }
+    });
+    log(`✓ Permission granted (${(performance.now() - t0).toFixed(0)}ms)`, 'info');
+
+    // Log audio track details
+    const tracks = mediaStream.getAudioTracks();
+    log(`Audio tracks: ${tracks.length}`);
+    tracks.forEach((t, i) => {
+      log(`  [${i}] label="${t.label}" enabled=${t.enabled} muted=${t.muted} readyState=${t.readyState}`);
+      const settings = t.getSettings();
+      log(`       settings: sampleRate=${settings.sampleRate}Hz channels=${settings.channelCount} deviceId=${settings.deviceId?.substring(0,8)}…`);
+    });
+
+    return mediaStream;
+  } catch (err) {
+    log(`✗ getUserMedia failed: ${err.name} — ${err.message}`, 'error');
+    throw err;
+  }
+}
+
+/* ═══════════════════════════════════════
+   HEARTBEAT — logs session state every 2s
+   ═══════════════════════════════════════ */
+
+function startHeartbeat() {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => {
+    const now = ((performance.now() - sessionStartTime) / 1000).toFixed(1);
+    const parts = [`t=${now}s`];
+
+    if (mediaStream) {
+      const tracks = mediaStream.getAudioTracks();
+      parts.push(`mic=${tracks.map(t => t.readyState + (t.enabled ? '' : '/disabled')).join(',')}`);
+    }
+
+    // Try to read SDK internals if exposed
+    if (conversation) {
+      try {
+        if (typeof conversation.getInputVolume === 'function') {
+          parts.push(`inVol=${conversation.getInputVolume().toFixed(3)}`);
+        }
+        if (typeof conversation.getOutputVolume === 'function') {
+          parts.push(`outVol=${conversation.getOutputVolume().toFixed(3)}`);
+        }
+        if (typeof conversation.getId === 'function') {
+          parts.push(`id=${conversation.getId()}`);
+        }
+      } catch {}
+    }
+
+    log('💓 ' + parts.join(' | '));
+  }, 2000);
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+/* ═══════════════════════════════════════
+   START / END CALL
+   ═══════════════════════════════════════ */
+
+async function startCall() {
+  callBtn.disabled = true;
+  setStatus('Connecting…');
+  sessionStartTime = performance.now();
+
+  logSection('CALL START');
+  log(`Agent ID: ${AGENT_ID}`);
+  log(`Connection type: webrtc`);
+
+  try {
+    // Step 1 — preflight the agent
+    await preflightAgent();
+
+    // Step 2 — microphone
+    await requestMic();
+
+    // Step 3 — SDK
+    const Conversation = await loadSDK();
+
+    // Step 4 — startSession
+    logSection('SESSION START');
+    log('Calling Conversation.startSession()...');
+
+    const sessionOptions = {
+      agentId: AGENT_ID,
+      connectionType: 'webrtc',
+
+      onConnect: (info) => {
+        log(`✓ onConnect called`, 'info');
+        logObj('onConnect payload', info ?? {});
+        setStatus('🎙️ Listening');
+        callBtn.disabled = false;
+        callBtn.className = 'active';
+        callBtn.textContent = '⏹ End Call';
+        startHeartbeat();
+      },
+
+      onDisconnect: (info) => {
+        log(`onDisconnect called`, 'warn');
+        logObj('onDisconnect payload', info ?? {});
+        stopHeartbeat();
+        conversation = null;
+        mediaStream = null;
+        setStatus('Ready');
+        callBtn.disabled = false;
+        callBtn.className = '';
+        callBtn.textContent = '🎙️ Start Call';
+      },
+
+      onError: (err) => {
+        log(`✗ onError called`, 'error');
+        if (typeof err === 'string') {
+          log('Error (string): ' + err, 'error');
+        } else if (err instanceof Error) {
+          log(`Error.name: ${err.name}`, 'error');
+          log(`Error.message: ${err.message}`, 'error');
+          if (err.stack) console.error(err);
+        } else {
+          logObj('Error (object)', err);
+        }
+      },
+
+      onModeChange: (change) => {
+        log(`↔ mode change → ${change.mode}`);
+        if (change.mode === 'speaking') {
+          callBtn.className = 'speaking';
+          setStatus('🔊 Speaking');
+        } else if (change.mode === 'listening') {
+          callBtn.className = 'active';
+          setStatus('🎙️ Listening');
+        }
+      },
+
+      onStatusChange: (s) => {
+        log(`↔ status → ${JSON.stringify(s)}`);
+      },
+
+      onMessage: (msg) => {
+        if (msg.type === 'user_transcript' && msg.message) {
+          log('🗣 YOU: ' + msg.message, 'user');
+        } else if (msg.type === 'agent_response' && msg.message) {
+          log('🤖 PADELREF: ' + msg.message, 'agent');
+        } else if (msg.type === 'internal_tentative_agent_response') {
+          // ignore partial — too noisy
+        } else {
+          log(`📨 [${msg.type}] ` + JSON.stringify(msg).substring(0, 200));
+        }
+      },
+
+      onDebug: (data) => {
+        log('🛠 SDK debug: ' + JSON.stringify(data).substring(0, 200));
+      },
+
+      onAudio: (audio) => {
+        // Fires on each audio chunk — only log count
+        onAudioCount++;
+        if (onAudioCount <= 3) log(`🔊 audio chunk #${onAudioCount} received`);
+        else if (onAudioCount === 4) log('🔊 audio chunks ≥4: hidden');
+      },
+    };
+
+    log('Session options: ' + JSON.stringify(Object.keys(sessionOptions)));
+
+    const t0 = performance.now();
+    conversation = await Conversation.startSession(sessionOptions);
+    const ms = (performance.now() - t0).toFixed(0);
+
+    log(`✓ startSession resolved in ${ms}ms`, 'info');
+    log(`Conversation instance keys: [${conversation ? Object.keys(conversation).join(', ') : 'NULL'}]`);
+
+    if (conversation) {
+      log(`Instance methods: ${Object.getOwnPropertyNames(Object.getPrototypeOf(conversation)).filter(n => typeof conversation[n] === 'function').join(', ')}`);
+    }
+
+  } catch (err) {
+    log('✗ startCall threw: ' + err.message, 'error');
+    log('Error name: ' + err.name, 'error');
+    if (err.stack) {
+      log('Stack: ' + err.stack.split('\n').slice(0, 4).join(' | '), 'error');
+      console.error(err);
+    }
+
+    if (err.name === 'NotAllowedError') setStatus('❌ Mic access denied');
+    else if (err.name === 'NotFoundError') setStatus('❌ No microphone found');
+    else setStatus('❌ Failed — see log');
+
+    stopHeartbeat();
+    callBtn.disabled = false;
+    callBtn.className = '';
+    callBtn.textContent = '🎙️ Start Call';
+    conversation = null;
+    mediaStream = null;
+  }
+}
+
+let onAudioCount = 0;
+
+async function endCall() {
+  logSection('CALL END');
+  stopHeartbeat();
+  if (!conversation) {
+    log('No active conversation to end');
+    return;
+  }
+  try {
+    await conversation.endSession();
+    log('✓ endSession resolved', 'info');
+  } catch (err) {
+    log('endSession warning: ' + err.message, 'warn');
+  }
+  if (mediaStream) {
+    mediaStream.getTracks().forEach(t => t.stop());
+    log('Media tracks stopped');
+  }
+  conversation = null;
+  mediaStream = null;
+  sessionStartTime = null;
+  onAudioCount = 0;
+  setStatus('Ready');
+  callBtn.disabled = false;
+  callBtn.className = '';
+  callBtn.textContent = '🎙️ Start Call';
+}
+
+/* ═══════════════════════════════════════
+   BUTTON
+   ═══════════════════════════════════════ */
+
+callBtn.addEventListener('click', () => {
+  if (conversation) endCall();
+  else startCall();
+});
+
+window.addEventListener('beforeunload', () => {
+  if (conversation) conversation.endSession().catch(() => {});
+});
+
+log('Debug page ready. Click the button to start.');
+log('Open browser DevTools (F12 or Cmd+Option+I) for the full console log too.');
+</script>
+
+</body>
+</html>
